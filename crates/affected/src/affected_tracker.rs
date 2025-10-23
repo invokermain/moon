@@ -33,7 +33,11 @@ impl AffectedTracker {
         workspace_graph: Arc<WorkspaceGraph>,
         touched_files: FxHashSet<WorkspaceRelativePathBuf>,
     ) -> Self {
-        debug!("Creating affected tracker");
+        let ddd = touched_files.iter().cloned().map(|p| p.to_string()).collect::<Vec<String>>();
+        debug!(
+            touched_files = ddd.join(", "),
+            "Creating affected tracker"
+        );
 
         Self {
             workspace_graph,
@@ -384,7 +388,15 @@ impl AffectedTracker {
     }
 
     pub fn is_task_affected(&self, task: &Task) -> miette::Result<Option<AffectedBy>> {
+        debug!(
+            task = task.target.as_str(),
+            "checking if task is affected"
+        );
         if self.is_task_marked(task) {
+            debug!(
+                task = task.target.as_str(),
+                "task is affected: already marked"
+            );
             return Ok(Some(AffectedBy::AlreadyMarked));
         }
 
@@ -403,6 +415,10 @@ impl AffectedTracker {
 
         // Never affected
         if task.state.empty_inputs {
+            debug!(
+                task = task.target.as_str(),
+                "task is not affected: no inputs"
+            );
             return Ok(None);
         }
 
@@ -414,6 +430,11 @@ impl AffectedTracker {
                 if let Some(var) = bag.get(var_name)
                     && !var.is_empty()
                 {
+                    debug!(
+                        task = task.target.as_str(),
+                        env_var = var_name.as_str(),
+                        "task is affected: env var change"
+                    );
                     return Ok(Some(AffectedBy::EnvironmentVariable(var_name.to_owned())));
                 }
             }
@@ -441,6 +462,11 @@ impl AffectedTracker {
             };
 
             if affected {
+                debug!(
+                    task = task.target.as_str(),
+                    file = file.as_str(),
+                    "task is affected: file changed"
+                );
                 return Ok(Some(AffectedBy::TouchedFile(file.to_owned())));
             }
         }
@@ -480,6 +506,11 @@ impl AffectedTracker {
                         };
 
                         if affected {
+                            debug!(
+                                task = task.target.as_str(),
+                                project = project.id.as_str(),
+                                "task is affected: by upstream project"
+                            );
                             return Ok(Some(AffectedBy::UpstreamProject(project.id.clone())));
                         }
                     }
@@ -561,6 +592,7 @@ impl AffectedTracker {
         }
 
         for dep_config in &task.deps {
+            trace!(dep = dep_config.target.as_str(), "marking target as affected as depends");
             self.tasks
                 .entry(dep_config.target.clone())
                 .or_default()
@@ -573,6 +605,21 @@ impl AffectedTracker {
             let dep_task = self.workspace_graph.get_task(&dep_config.target)?;
 
             self.track_task_dependencies(&dep_task, depth + 1, cycle)?;
+
+            for dep_target in self.workspace_graph.tasks.dependents_of(&dep_task) {
+                if &dep_target.id == &task.id {
+                    continue
+                }
+                trace!(dep = dep_target.id.as_str(), "marking target as affected due to dependent");
+                self.tasks
+                    .entry(dep_target.clone())
+                    .or_default()
+                    .insert(AffectedBy::UpstreamTask(task.target.clone()));
+
+                let dep_task = self.workspace_graph.get_task(&dep_target)?;
+
+                self.track_task_dependents(&dep_task, depth + 1, cycle)?;
+            }
         }
 
         Ok(())
@@ -612,8 +659,8 @@ impl AffectedTracker {
                 );
             }
         }
-
         for dep_target in self.workspace_graph.tasks.dependents_of(task) {
+            trace!(dep = dep_target.id.as_str(), "marking target as affected due to dependent");
             self.tasks
                 .entry(dep_target.clone())
                 .or_default()
